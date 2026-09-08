@@ -47,6 +47,7 @@ Close three T19 follow-ups that were too big for the ABC hotfix: PROXY must not 
 
 ## Reality notes (from T19 ABC)
 
+- T20 shipped Roots overlay + SAF. Apply/restart stays Application collector; do **not** `orchestrator.refresh()` from Roots VM. Import planet does not auto-select Custom.
 - ABC already shipped: `copiedMoonIds` / `orbitSeedForMoon`; `RootsStatusCopy` Earth vs Dummy; `observeCustomPlanetEpoch` on Application combine.
 - PROXY `initSetRoots` failure already backoffs. Orbit failure is the remaining swallow.
 - VPN `startForegroundCompat` is already before the `synchronized` start body. UDP bind/protect stay on the start path (need a live `DatagramSocket` + `protect()`). Only stage/init/orbit leave main.

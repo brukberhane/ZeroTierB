@@ -68,6 +68,7 @@ fun SettingsBottomSheet(
     onExportLogs: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenRoots: () -> Unit,
     onOpenLinks: () -> Unit,
     onGrantHint: () -> Unit,
 ) {
@@ -181,6 +182,12 @@ fun SettingsBottomSheet(
                     }
                     TextButton(onClick = onOpenBatterySettings) {
                         Text(stringResource(R.string.battery_opt_list))
+                    }
+                }
+
+                SettingsSection(title = stringResource(R.string.settings_section_roots)) {
+                    TextButton(onClick = onOpenRoots) {
+                        Text(stringResource(R.string.settings_open_roots))
                     }
                 }
 

@@ -8,7 +8,7 @@ alwaysApply: false
 
 ## Scope
 
-- `MainScreen`, network detail, future Links / grant cards
+- `MainScreen`, network detail, Links / Roots overlays, grant cards
 - ViewModels as the only UI→service bridge
 
 Does **not** cover: orchestrator internals.
@@ -140,7 +140,31 @@ Does **not** cover: orchestrator internals.
 | ------- | ----- | --- |
 | Clipboard works but no "Copied" toast from detail/settings | `AlertDialog` / `ModalBottomSheet` are separate windows from main `Scaffold` | Local `SnackbarHostState` inside each overlay; main screen keeps its own host for hero/grant |
 
-<!-- last-verified: 2026-08-31 -->
+<!-- last-verified: 2026-09 -->
+
+### `Overlay snack replays or vanishes`
+
+| Symptom | Cause | Fix |
+| ------- | ----- | --- |
+| Overlay cancel re-shows last snack, or same string never re-emits | `clearSnack` after `showSnackbar` returns; dismiss cancels the suspend and leaves the Flow set | Copy the message, clear the Flow **first**, then `showSnackbar` |
+
+<!-- last-verified: 2026-09 -->
+
+### `Document picker drops overlay pending`
+
+| Symptom | Cause | Fix |
+| ------- | ----- | --- |
+| After SAF, confirm dialog gone until reopen; pending import null | `OpenDocument` is another Activity; overlay `onDismiss` fires; hide-handler cleared pending | Launcher on the host screen; do **not** clear pending on overlay hide; restore overlay when picker returns; copy bytes immediately, no persistable URI |
+
+<!-- last-verified: 2026-09 -->
+
+### `SAF slurp OOMs before size check`
+
+| Symptom | Cause | Fix |
+| ------- | ----- | --- |
+| Huge picked file ANR/OOM; import never reaches the cap snack | `readBytes()` then `size > cap` | Read at most `cap+1` bytes; reject TooLarge; null stream gets a fail snack |
+
+<!-- last-verified: 2026-09 -->
 
 ### `Home hero and network list do not scroll together`
 
