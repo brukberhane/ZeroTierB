@@ -107,6 +107,46 @@ class RouteResolverTest {
         assertTrue(decision.useZeroTier)
     }
 
+    @Test
+    fun onLinkOverridesManagedLan() {
+        val net = net("aaaa")
+        addNet(net, routes = listOf("192.168.69.0/24"))
+        resolver.setOnLinkPrefixes(listOf(IpPrefix.parse("192.168.69.0/24")))
+        val decision = resolver.resolveIpString("192.168.69.117")
+        assertFalse(decision.useZeroTier)
+        assertEquals("on-link uplink", decision.reason)
+    }
+
+    @Test
+    fun overlayPrefixStillZtWhenOnLinkIsDifferentLan() {
+        val net = net("aaaa")
+        addNet(net, routes = listOf("10.147.0.0/16"))
+        resolver.setOnLinkPrefixes(listOf(IpPrefix.parse("192.168.69.0/24")))
+        val decision = resolver.resolveIpString("10.147.1.9")
+        assertTrue(decision.useZeroTier)
+    }
+
+    @Test
+    fun clearDropsOnLink() {
+        resolver.setOnLinkPrefixes(listOf(IpPrefix.parse("192.168.69.0/24")))
+        resolver.clear()
+        val net = net("aaaa")
+        addNet(net, routes = listOf("192.168.69.0/24"))
+        val decision = resolver.resolveIpString("192.168.69.117")
+        assertTrue(decision.useZeroTier)
+    }
+
+    @Test
+    fun resolveHostLanAddress() {
+        resolver.setOnLinkPrefixes(listOf(IpPrefix.parse("192.168.69.0/24")))
+        val decision = resolver.resolveHost(
+            "calibre",
+            listOf(InetAddress.getByName("192.168.69.117")),
+        )
+        assertFalse(decision.useZeroTier)
+        assertEquals("on-link uplink", decision.reason)
+    }
+
     private fun addNet(
         network: ZerotierBNetwork,
         assigned: List<String> = emptyList(),

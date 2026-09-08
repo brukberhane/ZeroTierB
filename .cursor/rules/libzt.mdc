@@ -173,7 +173,31 @@ Does **not** cover: JNI TUN, `Settings.Global.HTTP_PROXY` writes.
 | Symptom | Cause | Fix |
 | ------- | ----- | --- |
 | UI node ID `fffffffffffffffe`; join “Node not up” | `zts_node_get_id` returns `ZTS_ERR_SERVICE` (−2) when the service isn’t running; `id != 0` treated as up | Valid id is 40-bit `1..0xffffffffff`. Never publish error-range ids |
-| After Doze resume: lifecycle Starting, real identity, no `node UP` log, join hangs ~30s; OFF→PROXY heals | `get_id` can return a real address before the `NODE_UP` event; ensure loop skips restart | Wait for **`NODE_UP` event**, not `get_id` and not `NODE_ONLINE` (ONLINE = roots/moon — airgap). Timeout → `stop()` + backoff. Opt-in storage+handler reinit under Pause-in-Doze (default off) |
+| After Doze resume: lifecycle Starting, real identity, no `node UP` log, join hangs ~30s; OFF→PROXY heals | `get_id` can return a real address before the `NODE_UP` event; ensure loop skips restart | Wait for **`NODE_UP` event**, not `get_id` and not `NODE_ONLINE` (ONLINE = roots/moon — airgap). Timeout → `stop()` + `clearOverlayRouting()` + `reinitialize()` + backoff (not stop-only). Opt-in storage+handler reinit on Doze resume (default off) |
+
+<!-- last-verified: 2026-09 -->
+
+### `LAN overlaps ZT managed route (502 to on-link host)`
+
+| Symptom | Cause | Fix |
+| ------- | ----- | --- |
+| LAN server (e.g. Calibre `:8083`) 502 through system proxy but works proxy-off; logs `useZeroTier=true` / `via=zt=true` for a private IP on the phone’s Wi‑Fi/cell subnet; `-113` instant or ~10s `-2` when overlay down | `RouteResolver` LPM matches the same prefix as a ZT managed route; phone is also on-link on that prefix — overlay path steals traffic that kernel would route locally | Scan non-VPN `LinkProperties.linkAddresses` into on-link prefixes; if dest ∈ on-link prefix → `useZeroTier=false` (`on-link uplink`) even when ZT LPM matches. Refresh prefixes on `startProxy`, `onAvailable`, `onLost`, `onLinkPropertiesChanged`. Plain HTTP (not CONNECT) — check `request GET http://host:port/...` in logs |
+
+<!-- last-verified: 2026-09 -->
+
+### `Stale overlay routes after NODE_UP miss`
+
+| Symptom | Cause | Fix |
+| ------- | ----- | --- |
+| Proxy keeps routing private/overlay IPs via ZT after hours of `Node did not come up within 10000ms`; HTTP listen still up; turning proxy off works | Ensure loop `stop()` + backoff on NODE_UP timeout but `RouteResolver`/`DnsResolver` keep last OK join prefixes; `applyOkRoutes` removed `lastAppliedRuntime` on non-OK but never `removeNetwork` | On NODE_UP miss: `stop()` → `clearOverlayRouting()` (clear resolver + DNS + re-scan on-link) → `reinitialize()` → backoff. On Doze pause: same clear after stop. In `applyOkRoutes`: `removeNetwork` for nets not OK or gone from live state |
+
+<!-- last-verified: 2026-09 -->
+
+### `ZeroTierSocket opened before transport ready`
+
+| Symptom | Cause | Fix |
+| ------- | ----- | --- |
+| `via=zt=true` then `creating socket (-113)` or full-timeout `connecting to remote host (-2)` while `online=0 ready=0`; uplink/LAN would work | `openConnection` opened `ZeroTierSocket` whenever `useZeroTier=true`, ignoring `zts_net_transport_is_ready` | Skip ZT unless `transportReady==1`; else uplink immediately. On ZT path: fallback to uplink only on socket **create** errors (`creating socket` / `-113`), **not** on connect `-2` after transport was ready (real overlay failure). Log `zt not ready — uplink fallback` vs `on-link uplink` route reason |
 
 <!-- last-verified: 2026-09 -->
 

@@ -75,6 +75,7 @@ class ProxyModeService : Service() {
     private var systemProxyEnableJob: Job? = null
     private val startStopMutex = Mutex()
     private lateinit var connectivityManager: ConnectivityManager
+    private lateinit var onLinkScanner: OnLinkPrefixScanner
     private lateinit var idleGate: IdleGate
     private var nodeKickRegistered = false
     private val nodeKick = MutableSharedFlow<Unit>(
@@ -93,6 +94,16 @@ class ProxyModeService : Service() {
     private val nodeKickCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             AppLog.i(TAG, "node-kick onAvailable")
+            refreshOnLinkPrefixes()
+            nodeKick.tryEmit(Unit)
+        }
+
+        override fun onLost(network: Network) {
+            refreshOnLinkPrefixes()
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+            refreshOnLinkPrefixes()
             nodeKick.tryEmit(Unit)
         }
 
@@ -108,6 +119,7 @@ class ProxyModeService : Service() {
     override fun onCreate() {
         super.onCreate()
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        onLinkScanner = OnLinkPrefixScanner(connectivityManager)
         createNotificationChannel()
         routeResolver = RouteResolver()
         uplinkDnsClient = AndroidUplinkDnsClient(this)
@@ -308,6 +320,7 @@ class ProxyModeService : Service() {
         routeResolver.clear()
         dnsResolver.clear()
         lastAppliedRuntime.clear()
+        refreshOnLinkPrefixes()
 
         httpProxy = newHttpProxyServer().also { it.start() }
         val boundPort = httpProxy?.boundPort ?: -1
@@ -326,6 +339,7 @@ class ProxyModeService : Service() {
             )
         }
         AppLog.i(TAG, "HTTP proxy on 127.0.0.1:$boundPort")
+        refreshOnLinkPrefixes()
 
         registerNodeKickCallback()
         startSystemProxyEnableLoop(boundPort)
@@ -356,6 +370,10 @@ class ProxyModeService : Service() {
                     AppLog.w(TAG, "node ensure start failed: ${startResult.exceptionOrNull()?.message}")
                     runCatching { nodeManager.stop() }
                     nodeStarted = false
+                    clearOverlayRouting("NODE_UP miss")
+                    nodeManager.reinitialize().onFailure {
+                        AppLog.w(TAG, "node reinit failed: ${it.message}")
+                    }
                     backoff = NodeRetryPolicy.nextBackoffMs(backoff)
                     sleepAbortable(backoff, shouldAbort)
                     continue
@@ -586,9 +604,19 @@ class ProxyModeService : Service() {
     }
 
     private fun applyOkRoutes(nodeState: ZtNodeState) {
+        val liveIds = nodeState.networks.keys
+        for (id in lastAppliedRuntime.keys.toList()) {
+            if (!liveIds.contains(id)) {
+                lastAppliedRuntime.remove(id)
+                routeResolver.removeNetwork(id)
+                dnsResolver.removeNetwork(id)
+            }
+        }
         for ((networkId, status) in nodeState.networks) {
             if (status.status != ZtNetworkStatus.Status.OK) {
                 lastAppliedRuntime.remove(networkId)
+                routeResolver.removeNetwork(networkId)
+                dnsResolver.removeNetwork(networkId)
                 continue
             }
             val config = networkConfigs[networkId] ?: continue
@@ -596,6 +624,21 @@ class ProxyModeService : Service() {
             lastAppliedRuntime[networkId] = status
             applyNetworkRuntime(config, status)
         }
+    }
+
+    private fun refreshOnLinkPrefixes() {
+        val cidrs = onLinkScanner.collectCidrs()
+        val prefixes = cidrs.mapNotNull { runCatching { IpPrefix.parse(it) }.getOrNull() }
+        routeResolver.setOnLinkPrefixes(prefixes)
+        AppLog.i(TAG, "on-link prefixes=$cidrs")
+    }
+
+    private fun clearOverlayRouting(reason: String) {
+        lastAppliedRuntime.clear()
+        routeResolver.clear()
+        dnsResolver.clear()
+        refreshOnLinkPrefixes()
+        AppLog.i(TAG, "cleared overlay routes ($reason)")
     }
 
     private fun finishSupersededStart() {
@@ -868,6 +911,7 @@ class ProxyModeService : Service() {
         networkStateJob = null
         nodeManager.stop()
         nodeStarted = false
+        clearOverlayRouting("Doze pause")
         nodePausedForDoze = true
         updateState {
             copy(

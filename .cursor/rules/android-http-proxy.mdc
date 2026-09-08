@@ -114,3 +114,11 @@ Permission: `android.permission.WRITE_SECURE_SETTINGS`
 
 <!-- last-verified: 2026-08-31. Repro: PROXY on, use TikTok + browser 5–10 min, watch stutter; after this fix, CONNECT count should drop when idle. Filter: `adb logcat -s ZtProxyDbg`. Session: TikTok stutter, ZtProxyDbg 38 open / 17 hung / peak 21. -->
 
+### `LAN plain-HTTP server 502 (not CONNECT)`
+
+| Symptom | Cause | Fix |
+| ------- | ----- | --- |
+| App hits LAN IP on high port (e.g. content server `:8083`); user expects CONNECT tunnel; 502 Bad Gateway | Calibre-style clients use **plain HTTP** through Global proxy: `GET http://host:port/path` → `handlePlainHttp`, not `CONNECT`. 502 is failed **origin TCP connect**, not TLS tunnel setup | Export logs / `HttpProxySession`: look for `request GET http://…` + `route host:port useZeroTier=… reason=…`. If same subnet as Wi‑Fi: expect `on-link uplink`. If `useZeroTier=true` + dead node: see libzt `LAN overlaps` / `transport not ready`. `HttpProxySession` is in `AppLog` lifecycle tags so route lines survive verbose-off |
+
+<!-- last-verified: 2026-09 -->
+

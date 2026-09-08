@@ -83,6 +83,7 @@ object AppLog {
         "ZerotierBApplication",
         "ZeroTierNodeManager",
         "HttpProxyServer",
+        "HttpProxySession",
         "IdleGate",
         "ProxyHealthJob",
         "LinkObserver",

@@ -19,6 +19,12 @@ class RouteResolver {
     )
 
     private val networks = mutableMapOf<Long, NetworkRoutes>()
+    private var onLinkPrefixes: List<IpPrefix> = emptyList()
+
+    @Synchronized
+    fun setOnLinkPrefixes(prefixes: List<IpPrefix>) {
+        onLinkPrefixes = prefixes.toList()
+    }
 
     @Synchronized
     fun updateNetwork(config: ZerotierBNetwork, status: ZtNetworkStatus) {
@@ -38,10 +44,18 @@ class RouteResolver {
     @Synchronized
     fun clear() {
         networks.clear()
+        onLinkPrefixes = emptyList()
     }
 
     @Synchronized
     fun resolveHost(host: String, resolvedAddresses: List<InetAddress>): RouteDecision {
+        if (resolvedAddresses.any { addr ->
+                val ip = addr.hostAddress
+                ip != null && isOnLink(ip)
+            }
+        ) {
+            return RouteDecision(useZeroTier = false, reason = "on-link uplink")
+        }
         if (networks.isEmpty()) {
             return RouteDecision(useZeroTier = false, reason = "no networks")
         }
@@ -60,7 +74,8 @@ class RouteResolver {
                 }
             }
         }
-        return best ?: RouteDecision(useZeroTier = false, reason = "default outside")
+        if (best != null) return best
+        return RouteDecision(useZeroTier = false, reason = "default outside")
     }
 
     @Synchronized
@@ -73,6 +88,9 @@ class RouteResolver {
     fun resolveIpString(ip: String): RouteDecision {
         if (!IpPrefix.isIpLiteral(ip)) {
             return RouteDecision(useZeroTier = false, reason = "not an ip")
+        }
+        if (isOnLink(ip)) {
+            return RouteDecision(useZeroTier = false, reason = "on-link uplink")
         }
         if (networks.isEmpty()) {
             return RouteDecision(useZeroTier = false, reason = "no networks")
@@ -96,6 +114,9 @@ class RouteResolver {
             }
         }
         if (bestNetworkId != null) {
+            if (isOnLink(ip)) {
+                return RouteDecision(useZeroTier = false, reason = "on-link uplink")
+            }
             return RouteDecision(
                 useZeroTier = true,
                 networkId = bestNetworkId,
@@ -104,6 +125,9 @@ class RouteResolver {
         }
         return RouteDecision(useZeroTier = false, reason = "outside")
     }
+
+    @Synchronized
+    private fun isOnLink(ip: String): Boolean = onLinkPrefixes.any { it.contains(ip) }
 
     @Synchronized
     private fun prefixLengthFor(ip: String, networkId: Long?): Int {

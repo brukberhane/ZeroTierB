@@ -7,6 +7,7 @@ import com.brukb.zerotier.proxy.ProxyDebugLog
 import com.brukb.zerotier.proxy.ProxyRelay
 import com.brukb.zerotier.proxy.RouteDecision
 import com.brukb.zerotier.proxy.RouteResolver
+import com.brukb.zerotier.proxy.ZtProxyConnectPolicy
 import com.brukb.zerotier.proxy.dns.DnsResolver
 import com.zerotier.sockets.ZeroTierNative
 import com.zerotier.sockets.ZeroTierSocket
@@ -310,55 +311,90 @@ class HttpProxySession(
         val port = target.port
         val decision = target.decision
         val t0 = android.os.SystemClock.elapsedRealtime()
-        return if (decision.useZeroTier) {
-            val netId = decision.networkId ?: 0L
-            val online = ZeroTierNative.zts_node_is_online()
-            val ready = if (netId != 0L) ZeroTierNative.zts_net_transport_is_ready(netId) else -1
-            AppLog.i(TAG, "zt connect $host:$port nodeOnline=$online transportReady=$ready")
-            val ip = ztConnectAddress(target)
-                ?: throw IOException("No ZeroTier address for $host")
-            val family = if (ip.contains(':')) {
-                ZeroTierNative.ZTS_AF_INET6
-            } else {
-                ZeroTierNative.ZTS_AF_INET
-            }
-            val socket = ZeroTierSocket(family, ZeroTierNative.ZTS_SOCK_STREAM, 0)
-            try {
-                socket.connect(InetAddress.getByName(ip), port, ZT_CONNECT_TIMEOUT_MS)
-                runCatching { socket.setTcpNoDelayEnabled(true) }
-            } catch (e: Exception) {
-                val ms = android.os.SystemClock.elapsedRealtime() - t0
+        val netId = decision.networkId ?: 0L
+        val online = ZeroTierNative.zts_node_is_online()
+        val ready = if (netId != 0L) ZeroTierNative.zts_net_transport_is_ready(netId) else -1
+        val transportReady = ready == 1
+
+        if (!ZtProxyConnectPolicy.canOpenZeroTierSocket(decision.useZeroTier, transportReady)) {
+            if (decision.useZeroTier) {
+                AppLog.i(TAG, "zt not ready — uplink fallback $host:$port online=$online ready=$ready")
                 ProxyDebugLog.w(
-                    "connect FAIL via=zt host=$host ip=$ip port=$port ms=$ms " +
-                        "online=$online ready=$ready err=${e.message}",
+                    "zt not ready — uplink fallback host=$host port=$port online=$online ready=$ready",
                 )
-                runCatching { socket.close() }
-                throw e
             }
-            val ms = android.os.SystemClock.elapsedRealtime() - t0
-            ProxyDebugLog.i("connect OK via=zt host=$host ip=$ip port=$port ms=$ms online=$online ready=$ready")
-            ProxyConnection.fromZeroTierSocket(socket)
-        } else {
-            val ip = target.addresses.firstOrNull()
-                ?: throw IOException("No address for $host")
-            val socket = Socket()
-            socket.tcpNoDelay = true
-            try {
-                bindUplinkSocket(socket)
-                socket.connect(InetSocketAddress(ip, port), 15_000)
-            } catch (e: Exception) {
-                val ms = android.os.SystemClock.elapsedRealtime() - t0
-                ProxyDebugLog.w(
-                    "connect FAIL via=tcp host=$host ip=${ip.hostAddress} port=$port ms=$ms err=${e.message}",
-                )
-                runCatching { socket.close() }
-                throw e
-            }
-            socket.soTimeout = 0
-            val ms = android.os.SystemClock.elapsedRealtime() - t0
-            ProxyDebugLog.i("connect OK via=tcp host=$host ip=${ip.hostAddress} port=$port ms=$ms")
-            ProxyConnection.fromSocket(socket)
+            return openUplink(target, t0)
         }
+
+        return try {
+            openZeroTier(target, online, ready, t0)
+        } catch (e: Exception) {
+            if (ZtProxyConnectPolicy.shouldFallbackToUplink(e)) {
+                AppLog.w(TAG, "zt socket unavailable — uplink fallback $host:$port err=${e.message}")
+                ProxyDebugLog.w("zt socket unavailable — uplink fallback host=$host err=${e.message}")
+                openUplink(target, t0)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun openUplink(target: ResolvedTarget, t0: Long): ProxyConnection {
+        val host = target.host
+        val port = target.port
+        val ip = target.addresses.firstOrNull()
+            ?: throw IOException("No address for $host")
+        val socket = Socket()
+        socket.tcpNoDelay = true
+        try {
+            bindUplinkSocket(socket)
+            socket.connect(InetSocketAddress(ip, port), 15_000)
+        } catch (e: Exception) {
+            val ms = android.os.SystemClock.elapsedRealtime() - t0
+            ProxyDebugLog.w(
+                "connect FAIL via=tcp host=$host ip=${ip.hostAddress} port=$port ms=$ms err=${e.message}",
+            )
+            runCatching { socket.close() }
+            throw e
+        }
+        socket.soTimeout = 0
+        val ms = android.os.SystemClock.elapsedRealtime() - t0
+        ProxyDebugLog.i("connect OK via=tcp host=$host ip=${ip.hostAddress} port=$port ms=$ms")
+        return ProxyConnection.fromSocket(socket)
+    }
+
+    private fun openZeroTier(
+        target: ResolvedTarget,
+        online: Int,
+        ready: Int,
+        t0: Long,
+    ): ProxyConnection {
+        val host = target.host
+        val port = target.port
+        AppLog.i(TAG, "zt connect $host:$port nodeOnline=$online transportReady=$ready")
+        val ip = ztConnectAddress(target)
+            ?: throw IOException("No ZeroTier address for $host")
+        val family = if (ip.contains(':')) {
+            ZeroTierNative.ZTS_AF_INET6
+        } else {
+            ZeroTierNative.ZTS_AF_INET
+        }
+        val socket = ZeroTierSocket(family, ZeroTierNative.ZTS_SOCK_STREAM, 0)
+        try {
+            socket.connect(InetAddress.getByName(ip), port, ZT_CONNECT_TIMEOUT_MS)
+            runCatching { socket.setTcpNoDelayEnabled(true) }
+        } catch (e: Exception) {
+            val ms = android.os.SystemClock.elapsedRealtime() - t0
+            ProxyDebugLog.w(
+                "connect FAIL via=zt host=$host ip=$ip port=$port ms=$ms " +
+                    "online=$online ready=$ready err=${e.message}",
+            )
+            runCatching { socket.close() }
+            throw e
+        }
+        val ms = android.os.SystemClock.elapsedRealtime() - t0
+        ProxyDebugLog.i("connect OK via=zt host=$host ip=$ip port=$port ms=$ms online=$online ready=$ready")
+        return ProxyConnection.fromZeroTierSocket(socket)
     }
 
     private fun ztConnectAddress(target: ResolvedTarget): String? {
