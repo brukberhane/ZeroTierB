@@ -579,7 +579,9 @@ class ZerotierBVpnService :
 
     private fun leaveNetwork(networkIdHex: String) {
         val networkId = ZerotierBNetwork.parseNetworkIdLong(networkIdHex)
-        node?.leave(networkId)
+        synchronized(nodeLock) {
+            node?.leave(networkId)
+        }
         packetScheduler?.unregisterNetwork(networkId)
         virtualNetworkConfigs.remove(networkId)
         networkSettings.remove(networkId)

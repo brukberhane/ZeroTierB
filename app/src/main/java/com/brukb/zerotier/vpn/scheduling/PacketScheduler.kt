@@ -27,6 +27,11 @@ class PacketScheduler(
     private var schedulerThread: Thread? = null
     @Volatile
     private var roundRobinIndex = 0
+
+    // Sorted id list for the round-robin; refreshed on register/unregister so
+    // processRound does not allocate a sorted copy of the key set every round.
+    @Volatile
+    private var sortedNetworkIds: List<Long> = emptyList()
     // A failing frame/wire path errors on every packet — rate-limit the lines.
     private val frameFailures = SendFailureLogLimiter(60_000)
     private val wireFailures = SendFailureLogLimiter(60_000)
@@ -52,6 +57,7 @@ class PacketScheduler(
         }
         schedulerThread = null
         outboundQueues.clear()
+        sortedNetworkIds = emptyList()
         wireQueue.clear()
         Log.d(TAG, "Packet scheduler stopped")
     }
@@ -67,10 +73,12 @@ class PacketScheduler(
 
     fun registerNetwork(networkId: Long) {
         outboundQueues.computeIfAbsent(networkId) { NetworkPacketQueue() }
+        sortedNetworkIds = outboundQueues.keys.sorted()
     }
 
     fun unregisterNetwork(networkId: Long) {
         outboundQueues.remove(networkId)?.clear()
+        sortedNetworkIds = outboundQueues.keys.sorted()
     }
 
     fun enqueueOutboundFrame(
@@ -90,7 +98,10 @@ class PacketScheduler(
             -> classifier.classifyOutboundIp(frameData, etherType)
             else -> PacketPriority.BULK
         }
-        val queue = outboundQueues.computeIfAbsent(networkId) { NetworkPacketQueue() }
+        val queue = outboundQueues[networkId] ?: NetworkPacketQueue().also {
+            outboundQueues[networkId] = it
+            sortedNetworkIds = outboundQueues.keys.sorted()
+        }
         queue.enqueue(
             ScheduledPacket.OutboundFrame(
                 networkId = networkId,
@@ -162,7 +173,7 @@ class PacketScheduler(
     /** @return number of packets processed this round */
     private fun processRound(): Int {
         var processed = 0
-        val networkIds = outboundQueues.keys().toList().sorted()
+        val networkIds = sortedNetworkIds
         if (networkIds.isNotEmpty()) {
             if (roundRobinIndex >= networkIds.size) roundRobinIndex = 0
             val networkId = networkIds[roundRobinIndex]
@@ -177,8 +188,11 @@ class PacketScheduler(
         val queue = outboundQueues[networkId] ?: return 0
         var processed = 0
         for (priority in PacketPriority.PROCESSING_ORDER) {
-            repeat(if (priority == PacketPriority.CONTROL) controlBudget else bulkBudget) {
-                val packet = queue.poll(priority) ?: return@repeat
+            val budget = if (priority == PacketPriority.CONTROL) controlBudget else bulkBudget
+            var polled = 0
+            while (polled < budget) {
+                val packet = queue.poll(priority) ?: break
+                polled++
                 if (processOutbound(packet) == ResultCode.RESULT_OK) {
                     processed++
                 }
@@ -191,8 +205,10 @@ class PacketScheduler(
         var processed = 0
         for (priority in PacketPriority.PROCESSING_ORDER) {
             val budget = if (priority == PacketPriority.CONTROL) wireBudget else wireBudget / 2
-            repeat(budget) {
-                val packet = wireQueue.poll(priority) ?: return@repeat
+            var polled = 0
+            while (polled < budget) {
+                val packet = wireQueue.poll(priority) ?: break
+                polled++
                 if (processInboundWire(packet) == ResultCode.RESULT_OK) {
                     processed++
                 }

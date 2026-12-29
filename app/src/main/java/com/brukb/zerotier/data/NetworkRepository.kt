@@ -42,8 +42,10 @@ class NetworkRepository(
             if (!ZerotierBNetwork.isValidNetworkId(network.networkId)) continue
             val normalized = ZerotierBNetwork.normalizeNetworkId(network.networkId)
             if (normalized == network.networkId) continue
-            dao.delete(network.networkId)
+            // Upsert before delete: a crash between the two calls leaves a
+            // duplicate (converged on the next run), never a lost network.
             dao.upsert(network.copy(networkId = normalized))
+            dao.delete(network.networkId)
         }
     }
 }

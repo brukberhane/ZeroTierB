@@ -374,25 +374,32 @@ class HttpProxySession(
     private fun openUplink(target: ResolvedTarget, t0: Long): ProxyConnection {
         val host = target.host
         val port = target.port
-        val ip = target.addresses.firstOrNull()
-            ?: throw IOException("No address for $host")
-        val socket = Socket()
-        socket.tcpNoDelay = true
-        try {
-            bindUplinkSocket(socket)
-            socket.connect(InetSocketAddress(ip, port), 15_000)
-        } catch (e: Exception) {
-            val ms = android.os.SystemClock.elapsedRealtime() - t0
-            ProxyDebugLog.w(
-                "connect FAIL via=tcp host=$host ip=${ip.hostAddress} port=$port ms=$ms err=${e.message}",
-            )
-            runCatching { socket.close() }
-            throw e
+        if (target.addresses.isEmpty()) {
+            throw IOException("No address for $host")
         }
-        socket.soTimeout = 0
-        val ms = android.os.SystemClock.elapsedRealtime() - t0
-        ProxyDebugLog.i("connect OK via=tcp host=$host ip=${ip.hostAddress} port=$port ms=$ms")
-        return ProxyConnection.fromSocket(socket)
+        // Try every resolved address in order — a dead first A record must not
+        // fail a host whose second address answers.
+        var lastError: Exception? = null
+        for (ip in target.addresses) {
+            val socket = Socket()
+            socket.tcpNoDelay = true
+            try {
+                bindUplinkSocket(socket)
+                socket.connect(InetSocketAddress(ip, port), 15_000)
+                socket.soTimeout = 0
+                val ms = android.os.SystemClock.elapsedRealtime() - t0
+                ProxyDebugLog.i("connect OK via=tcp host=$host ip=${ip.hostAddress} port=$port ms=$ms")
+                return ProxyConnection.fromSocket(socket)
+            } catch (e: Exception) {
+                val ms = android.os.SystemClock.elapsedRealtime() - t0
+                ProxyDebugLog.w(
+                    "connect FAIL via=tcp host=$host ip=${ip.hostAddress} port=$port ms=$ms err=${e.message}",
+                )
+                runCatching { socket.close() }
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("No address for $host")
     }
 
     private fun openZeroTier(

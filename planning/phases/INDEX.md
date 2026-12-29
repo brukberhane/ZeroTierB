@@ -34,6 +34,7 @@
 | T10   | [E2E / CoS proof](./T10-e2e-cos-proof.md)                                            | Pending | T22        | —     | L8    | Run after UI rewrite A–E + T16 + Roots T17–T22               |
 | T23   | [VPN underlying-networks fix + UDP failure log rate-limit](./T23-vpn-underlying-networks-fix.md) | ✅ | —  | —     | L6    | Bugfix: stale `setUnderlyingNetworks` snapshot (idle Wi-Fi re-association → "no internet" until toggle) |
 | T24   | [Project-sweep recommendations (hardening batch)](./T24-sweep-recommendations.md) | ✅ | —  | —     | L6    | Bugfix batch: log gating/rate-limit, DNS neg-cache bound + TC bit, JSON unescape, watchdog pid guard, proxy stop closes sessions, cidr-0 mask, scheduler park |
+| T25   | [Project-sweep polish (leftover minor items)](./T25-sweep-polish.md) | ✅ | T24 | —     | L6    | Polish: uplink multi-address fallback, scheduler id cache + drain cleanup, migration upsert-before-delete, leaveNetwork lock; watchdog orphan evaluated + skipped |
 
 
 ## Layer legend
