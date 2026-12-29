@@ -14,7 +14,14 @@ object DnsMessage {
         return response[3].toInt() and 0x0F
     }
 
+    /** TC (truncated) flag — answer didn't fit; the buffer is a cut message. */
+    fun isTruncated(response: ByteArray, length: Int): Boolean {
+        if (length < 4) return false
+        return (response[2].toInt() and 0x02) != 0
+    }
+
     fun toLookupResult(response: ByteArray, length: Int): DnsLookupResult {
+        if (isTruncated(response, length)) return DnsLookupResult.Failure("truncated")
         val rc = rcode(response, length)
         if (rc == RCODE_NXDOMAIN) return DnsLookupResult.NxDomain
         val addrs = parseAnswers(response, length)

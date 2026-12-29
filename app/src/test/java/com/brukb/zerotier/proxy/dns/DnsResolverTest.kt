@@ -233,6 +233,17 @@ class DnsResolverTest {
         assertEquals(1, uplink.netdCalls)
     }
 
+    @Test
+    fun negativeCache_bounded() {
+        uplink.netdResult = DnsLookupResult.NxDomain
+        repeat(600) { i ->
+            assertTrue(resolver.resolve("h$i.example.com").isEmpty())
+        }
+        // 600 distinct hosts, cap 512: the map must have been reset, not grown.
+        val size = resolver.negativeCacheSize()
+        assertTrue("negative cache size $size", size in 1..DnsResolver.MAX_NEGATIVE_ENTRIES)
+    }
+
     private fun addZtBackend(domain: String, script: (String) -> DnsLookupResult) {
         val networkId = 0x1234567890abcdefL
         val config = ZerotierBNetwork(

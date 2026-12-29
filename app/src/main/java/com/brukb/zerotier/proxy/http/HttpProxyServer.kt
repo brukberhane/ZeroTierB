@@ -38,6 +38,10 @@ class HttpProxyServer(
     private var acceptJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO)
     private val lastAcceptElapsed = java.util.concurrent.atomic.AtomicLong(0)
+    // Accepted-but-not-finished client sockets, so stop() can end in-flight
+    // sessions immediately instead of waiting out their 60 s idle timeout.
+    private val liveClients =
+        java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
 
     val boundPort: Int get() = serverSocket?.localPort ?: -1
     val lastAcceptAtElapsed: Long get() = lastAcceptElapsed.get()
@@ -64,16 +68,19 @@ class HttpProxyServer(
                     val client = server.accept()
                     lastAcceptElapsed.set(android.os.SystemClock.elapsedRealtime())
                     ProxyDebugLog.i("accept src=${client.remoteSocketAddress}")
+                    liveClients.add(client)
                     launch {
-                        runCatching {
+                        try {
                             HttpProxySession(
                                 client,
                                 routeResolver,
                                 dnsResolver,
                                 bindUplinkSocket,
                             ).handle()
-                        }.onFailure {
-                            AppLog.w(TAG, "session failed", it)
+                        } catch (e: Exception) {
+                            AppLog.w(TAG, "session failed", e)
+                        } finally {
+                            liveClients.remove(client)
                             runCatching { client.close() }
                         }
                     }
@@ -96,6 +103,12 @@ class HttpProxyServer(
         acceptJob?.cancel()
         runCatching { serverSocket?.close() }
         serverSocket = null
+        // Closing the socket interrupts the session's blocked read; the
+        // session's finally block does the actual close.
+        for (client in liveClients) {
+            runCatching { client.close() }
+        }
+        liveClients.clear()
         if (activeServer === this) activeServer = null
         AppLog.i(TAG, "HTTP proxy stopped")
     }

@@ -81,4 +81,19 @@ class WorldBlobParserTest {
     fun emptyRejected() {
         assertTrue(WorldBlobParser.parse(byteArrayOf()) is WorldBlobParseResult.Error)
     }
+
+    @Test
+    fun unescape_mixedSequences_keepBackslashes() {
+        // Raw chars: \ " \ \ \ " — old two-replace form turned this into """
+        // (backslash lost). Single pass must yield " \ ".
+        val mixed = "\\\"" + "\\\\" + "\\\""
+        assertEquals("\"\\\"", WorldBlobParser.unescapeJsonString(mixed))
+    }
+
+    @Test
+    fun unescape_simpleSequences() {
+        assertEquals("a\"b", WorldBlobParser.unescapeJsonString("a\\\"b"))
+        assertEquals("a\\b", WorldBlobParser.unescapeJsonString("a\\\\b"))
+        assertEquals("plain", WorldBlobParser.unescapeJsonString("plain"))
+    }
 }

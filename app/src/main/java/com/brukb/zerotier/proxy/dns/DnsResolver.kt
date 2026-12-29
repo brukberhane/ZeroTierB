@@ -202,9 +202,18 @@ class DnsResolver(
 
     private fun rememberNegative(host: String) {
         synchronized(this) {
+            // Entries are 5 s advisory — if the map has grown past the cap
+            // (many distinct hosts), drop it entirely instead of growing
+            // without bound for the life of the proxy session.
+            if (negativeUntil.size >= MAX_NEGATIVE_ENTRIES) {
+                negativeUntil.clear()
+            }
             negativeUntil[host] = elapsedRealtime() + NEGATIVE_CACHE_MS
         }
     }
+
+    @VisibleForTesting
+    internal fun negativeCacheSize(): Int = synchronized(this) { negativeUntil.size }
 
     private fun logOk(
         host: String,
@@ -250,5 +259,6 @@ class DnsResolver(
         const val NETD_TIMEOUT_MS = 4_000
         const val FALLBACK_DNS_TIMEOUT_MS = 2_000
         const val NEGATIVE_CACHE_MS = 5_000L
+        const val MAX_NEGATIVE_ENTRIES = 512
     }
 }

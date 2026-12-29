@@ -1,6 +1,7 @@
 package com.brukb.zerotier.vpn
 
 import android.util.Log
+import com.brukb.zerotier.log.AppLog
 import com.brukb.zerotier.vpn.scheduling.PacketClassifier
 import com.brukb.zerotier.vpn.scheduling.PacketPriority
 import com.brukb.zerotier.vpn.scheduling.PacketScheduler
@@ -50,6 +51,10 @@ class TunTapAdapter(
     private var outStream: FileOutputStream? = null
     private var receiveThread: Thread? = null
     private val tunWriteLock = Any()
+
+    // Per-packet failure line ("No route") can fire on every frame of an
+    // unrouted flow — rate-limit like the UDP send-failure log.
+    private val noRouteFailures = SendFailureLogLimiter(60_000)
 
     fun setFileStreams(inStream: FileInputStream, outStream: FileOutputStream) {
         this.inStream = inStream
@@ -142,7 +147,9 @@ class TunTapAdapter(
         var destIp = IPPacketUtils.getDestIP(packetData) ?: return
         val sourceIp = IPPacketUtils.getSourceIP(packetData) ?: return
         val entry = routeEntryForDestination(destIp) ?: run {
-            Log.e(TAG, "No route for destination $destIp")
+            noRouteFailures.record()?.let {
+                Log.e(TAG, "No route for destination $destIp [failures: ${it.total} total, ${it.suppressed} suppressed since last]")
+            }
             return
         }
         val networkId = entry.networkId
@@ -192,7 +199,7 @@ class TunTapAdapter(
                 frameData = packetData,
             )
         } else {
-            Log.d(TAG, "Unknown dest MAC for $destIp, sending ARP")
+            if (AppLog.verbose) Log.d(TAG, "Unknown dest MAC for $destIp, sending ARP")
             val arpPacket = arpTable.getRequestPacket(localMac, localAddress, destIp)
             scheduler.enqueueOutboundFrame(
                 networkId = networkId,
@@ -347,6 +354,10 @@ class TunTapAdapter(
                             return
                         }
                         out.write(frameData)
+                    }
+                    // Per-frame line floods logcat in VPN mode — verbose-gated.
+                    if (AppLog.verbose) {
+                        Log.d(TAG, "Wrote IPv4 frame to TUN (${frameData.size} bytes, src=$sourceIp)")
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "IPv4 write error: ${e.message}", e)

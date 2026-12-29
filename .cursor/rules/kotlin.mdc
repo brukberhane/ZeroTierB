@@ -18,7 +18,7 @@ Does **not** cover: JNI C++, Gradle plugin bumps.
 1. New logic gets unit tests in the same task (table-ish parameterized where cheap).
 2. **Bug fixes get a regression test** when the decision can be extracted from Android/JNI (predicates, status maps, formatters). The test must fail on the old behavior. Device-only hangs: extract the predicate and test that — do not skip because the service is unmockable.
 3. Orchestrator / classifier / route resolver must be testable without Robolectric when possible (fakes).
-4. No `runBlocking` on the main thread in production code (BootReceiver already uses it — do not spread).
+4. No `runBlocking` on the main thread in production code. Sanctioned exceptions (sync completion is load-bearing): `BootReceiver` (receiver may die) and `SystemProxyManager.disableBlocking` (the DataStore `savedHttpProxy` clear must finish before the process can die — a stale saved value can later overwrite a user's manual proxy change). Do not spread beyond these.
 5. Match existing naming: `ZerotierB*`, package `com.brukb.zerotier`.
 
 ## External docs

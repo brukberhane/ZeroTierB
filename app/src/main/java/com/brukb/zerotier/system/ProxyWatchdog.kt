@@ -63,7 +63,12 @@ object ProxyWatchdog {
         if (pid != null && pid > 0) {
             runCatching {
                 if (ShizukuPermissionHelper.hasApiPermission()) {
-                    ShizukuPermissionHelper.startPrivilegedShell("kill $pid >/dev/null 2>&1").waitFor()
+                    // Fail closed: kill only when /proc/<pid>/cmdline still
+                    // looks like our watchdog script — a recycled pid must
+                    // never be killed.
+                    ShizukuPermissionHelper.startPrivilegedShell(
+                        "if tr '\\0' ' ' < /proc/$pid/cmdline 2>/dev/null | grep -q http_proxy; then kill $pid; fi",
+                    ).waitFor()
                 }
             }
             pidFile(context).delete()

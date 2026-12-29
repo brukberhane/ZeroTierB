@@ -1,6 +1,7 @@
 package com.brukb.zerotier.proxy.dns
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
@@ -36,6 +37,31 @@ class DnsMessageTest {
             0x00, 0x01, 0x00, 0x01,
         )
         assertEquals(DnsLookupResult.NxDomain, DnsMessage.toLookupResult(packet, packet.size))
+    }
+
+    @Test
+    fun truncatedResponse_isFailure_notParsed() {
+        // Flags 0x82 = QR response + TC (truncated). The cut buffer must not
+        // be parsed as a (partial) answer set.
+        val packet = byteArrayOf(
+            0x12, 0x34, 0x82.toByte(), 0x80.toByte(),
+            0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            0x03, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(), 0x00,
+            0x00, 0x01, 0x00, 0x01,
+        )
+        assertTrue(DnsMessage.isTruncated(packet, packet.size))
+        val result = DnsMessage.toLookupResult(packet, packet.size)
+        assertTrue(result is DnsLookupResult.Failure)
+        assertEquals("truncated", (result as DnsLookupResult.Failure).reason)
+    }
+
+    @Test
+    fun nonTruncatedResponse_hasNoTcFlag() {
+        val packet = byteArrayOf(
+            0x12, 0x34, 0x81.toByte(), 0x80.toByte(),
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        )
+        assertFalse(DnsMessage.isTruncated(packet, packet.size))
     }
 
     @Test

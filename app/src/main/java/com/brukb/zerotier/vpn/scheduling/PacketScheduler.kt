@@ -1,6 +1,7 @@
 package com.brukb.zerotier.vpn.scheduling
 
 import android.util.Log
+import com.brukb.zerotier.vpn.SendFailureLogLimiter
 import com.brukb.zerotier.vpn.TunTapHost
 import com.zerotier.sdk.ResultCode
 import java.net.InetSocketAddress
@@ -26,6 +27,9 @@ class PacketScheduler(
     private var schedulerThread: Thread? = null
     @Volatile
     private var roundRobinIndex = 0
+    // A failing frame/wire path errors on every packet — rate-limit the lines.
+    private val frameFailures = SendFailureLogLimiter(60_000)
+    private val wireFailures = SendFailureLogLimiter(60_000)
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -137,7 +141,10 @@ class PacketScheduler(
                 }
                 val processed = processRound()
                 if (processed == 0) {
-                    LockSupport.parkNanos(IDLE_PARK_NS)
+                    // Park indefinitely: every enqueue path unparks, and
+                    // LockSupport permits are sticky, so a packet enqueued
+                    // between processRound() and park() still wakes us.
+                    LockSupport.park()
                 }
             } catch (_: InterruptedException) {
                 break
@@ -205,7 +212,13 @@ class PacketScheduler(
             packet.frameData,
         )
         if (result != ResultCode.RESULT_OK) {
-            Log.e(TAG, "processVirtualNetworkFrame failed: $result (nw=${packet.networkId})")
+            frameFailures.record()?.let {
+                Log.e(
+                    TAG,
+                    "processVirtualNetworkFrame failed: $result (nw=${packet.networkId}) " +
+                        "[failures: ${it.total} total, ${it.suppressed} suppressed since last]",
+                )
+            }
         }
         return result
     }
@@ -218,7 +231,13 @@ class PacketScheduler(
             packet.packet,
         )
         if (result != ResultCode.RESULT_OK) {
-            Log.e(TAG, "processWirePacket failed: $result")
+            wireFailures.record()?.let {
+                Log.e(
+                    TAG,
+                    "processWirePacket failed: $result " +
+                        "[failures: ${it.total} total, ${it.suppressed} suppressed since last]",
+                )
+            }
         }
         return result
     }
@@ -228,6 +247,5 @@ class PacketScheduler(
         const val DEFAULT_CONTROL_BUDGET = 8
         const val DEFAULT_BULK_BUDGET = 4
         const val DEFAULT_WIRE_BUDGET = 8
-        private const val IDLE_PARK_NS = 2_000_000L // 2ms
     }
 }

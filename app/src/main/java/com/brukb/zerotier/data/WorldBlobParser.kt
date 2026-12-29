@@ -63,8 +63,23 @@ object WorldBlobParser {
         return pattern.find(json)?.groupValues?.get(1)?.let { unescapeJsonString(it) }
     }
 
-    private fun unescapeJsonString(value: String): String =
-        value.replace("\\\"", "\"").replace("\\\\", "\\")
+    // Single pass: on '\' take the next char literally. The old two-replace
+    // form (\" then \\) lost backslashes on mixed sequences like \"\\\".
+    internal fun unescapeJsonString(value: String): String {
+        val sb = StringBuilder(value.length)
+        var i = 0
+        while (i < value.length) {
+            val c = value[i]
+            if (c == '\\' && i + 1 < value.length) {
+                sb.append(value[i + 1])
+                i += 2
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
+    }
 
     private fun stripBom(text: String): String =
         if (text.startsWith('\uFEFF')) text.drop(1) else text

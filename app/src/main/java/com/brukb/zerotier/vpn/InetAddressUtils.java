@@ -19,6 +19,11 @@ public class InetAddressUtils {
      */
     public static byte[] addressToNetmask(InetAddress address, int cidr) {
         int length = address.getAddress().length;
+        if (cidr <= 0) {
+            // Java shifts are mod 32/64, so a >> 32 below would be a no-op
+            // and yield 255.255.255.255 — cidr 0 must be an all-zero mask.
+            return new byte[length];
+        }
         int subnetLength = length * 8 - cidr;
         byte[] fullMasked = new byte[length];
         for (int i = 0; i < length; i++) {
