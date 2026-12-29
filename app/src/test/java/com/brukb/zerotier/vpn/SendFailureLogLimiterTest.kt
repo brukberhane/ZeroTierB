@@ -41,7 +41,23 @@ class SendFailureLogLimiterTest {
         clock.advance(1_000)
         limiter.record() // suppressed
         clock.advance(60_000)
-        assertEquals(SendFailureLogLimiter.Counts(total = 4, suppressed = 3), limiter.record())
+        assertEquals(SendFailureLogLimiter.Counts(total = 4, suppressed = 2), limiter.record())
+    }
+
+    @Test
+    fun `suppressed count resets per logged line`() {
+        val clock = FakeClock()
+        val limiter = SendFailureLogLimiter(60_000) { clock.now }
+
+        limiter.record() // logs (total 1)
+        clock.advance(30_000)
+        limiter.record() // suppressed
+        clock.advance(30_000)
+        limiter.record() // logs (total 3, suppressed 1)
+        clock.advance(30_000)
+        limiter.record() // suppressed
+        clock.advance(30_000)
+        assertEquals(SendFailureLogLimiter.Counts(total = 5, suppressed = 1), limiter.record())
     }
 
     @Test
@@ -60,7 +76,7 @@ class SendFailureLogLimiterTest {
     fun `zero window logs every failure`() {
         val limiter = SendFailureLogLimiter(0)
         assertEquals(SendFailureLogLimiter.Counts(1, 0), limiter.record())
-        assertEquals(SendFailureLogLimiter.Counts(2, 1), limiter.record())
-        assertEquals(SendFailureLogLimiter.Counts(3, 2), limiter.record())
+        assertEquals(SendFailureLogLimiter.Counts(2, 0), limiter.record())
+        assertEquals(SendFailureLogLimiter.Counts(3, 0), limiter.record())
     }
 }
