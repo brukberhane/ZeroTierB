@@ -34,7 +34,9 @@ class ZeroTierNodeManager(
     private val _state = MutableStateFlow(ZtNodeState())
     val state: StateFlow<ZtNodeState> = _state.asStateFlow()
 
-    private val networkStatuses = mutableMapOf<Long, ZtNetworkStatus>()
+    // Written on the libzt-node dispatcher, read from IO threads
+    // (getNetworkStatus) — must be concurrent-safe.
+    private val networkStatuses = java.util.concurrent.ConcurrentHashMap<Long, ZtNetworkStatus>()
 
     suspend fun <T> withNode(block: suspend () -> T): T = withContext(dispatcher) { block() }
 

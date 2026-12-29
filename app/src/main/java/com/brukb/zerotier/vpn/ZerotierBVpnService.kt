@@ -467,36 +467,44 @@ class ZerotierBVpnService :
         AppLog.d(TAG, "ZeroTier background thread ended")
     }
 
+    private val shutdownStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun shutdown() {
-        synchronized(this) {
-            markStopped()
-            udpThread?.interrupt()
-            try {
-                udpThread?.join(1000)
-            } catch (_: InterruptedException) {
+        if (!shutdownStarted.compareAndSet(false, true)) return
+        // Main thread must not block on thread joins + native node.close()
+        // (ANR). Token + foreground teardown stay synchronous; the rest runs
+        // detached so it survives onDestroy cancelling the service scope.
+        markStopped()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            synchronized(this@ZerotierBVpnService) {
+                udpThread?.interrupt()
+                try {
+                    udpThread?.join(1000)
+                } catch (_: InterruptedException) {
+                }
+                udpThread = null
+                vpnThread?.interrupt()
+                try {
+                    vpnThread?.join(1000)
+                } catch (_: InterruptedException) {
+                }
+                vpnThread = null
+                packetScheduler?.stop()
+                packetScheduler = null
+                datagramSocket?.close()
+                datagramSocket = null
+                tunTapAdapter?.interrupt()
+                tunTapAdapter = null
+                closeVpnSocket()
+                node?.close()
+                node = null
+                virtualNetworkConfigs.clear()
+                updateState {
+                    VpnServiceState(statusMessage = "Stopped")
+                }
             }
-            udpThread = null
-            vpnThread?.interrupt()
-            try {
-                vpnThread?.join(1000)
-            } catch (_: InterruptedException) {
-            }
-            vpnThread = null
-            packetScheduler?.stop()
-            packetScheduler = null
-            datagramSocket?.close()
-            datagramSocket = null
-            tunTapAdapter?.interrupt()
-            tunTapAdapter = null
-            closeVpnSocket()
-            node?.close()
-            node = null
-            virtualNetworkConfigs.clear()
-            updateState {
-                VpnServiceState(statusMessage = "Stopped")
-            }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
         }
     }
 

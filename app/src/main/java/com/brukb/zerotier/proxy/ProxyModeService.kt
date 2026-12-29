@@ -74,8 +74,12 @@ class ProxyModeService : Service() {
     private lateinit var uplinkDnsClient: AndroidUplinkDnsClient
     private lateinit var dnsResolver: DnsResolver
     private lateinit var systemProxyManager: SystemProxyManager
-    private val networkConfigs = mutableMapOf<Long, ZerotierBNetwork>()
+    // Ensure loop, status pump, and stop path run on different Dispatchers.IO
+    // threads: concurrent-safe containers + volatile visibility, or a stale
+    // nodeStarted makes stopProxy skip nodeManager.stop() (zombie libzt node).
+    private val networkConfigs = java.util.concurrent.ConcurrentHashMap<Long, ZerotierBNetwork>()
     private var httpProxy: HttpProxyServer? = null
+    @Volatile
     private var nodeStarted = false
     private var networkStateJob: kotlinx.coroutines.Job? = null
     private var healthJob: kotlinx.coroutines.Job? = null
@@ -92,9 +96,10 @@ class ProxyModeService : Service() {
     )
     private val recovering = AtomicBoolean(false)
     private val fgsTimeoutHandled = AtomicBoolean(false)
+    @Volatile
     private var nodePausedForDoze = false
-    private val pausedNetworks = mutableListOf<ZerotierBNetwork>()
-    private val lastAppliedRuntime = mutableMapOf<Long, ZtNetworkStatus>()
+    private val pausedNetworks = java.util.concurrent.CopyOnWriteArrayList<ZerotierBNetwork>()
+    private val lastAppliedRuntime = java.util.concurrent.ConcurrentHashMap<Long, ZtNetworkStatus>()
     @Volatile
     private var lastStageSource: LivePlanetSource = LivePlanetSource.EARTH
 

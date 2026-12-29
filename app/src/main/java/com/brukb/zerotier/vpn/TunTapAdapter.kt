@@ -78,10 +78,17 @@ class TunTapAdapter(
                     val readCount = inStream?.read(buffer) ?: -1
                     if (readCount > 0) {
                         val packet = buffer.copyOf(readCount)
-                        when (IPPacketUtils.getIPVersion(packet).toInt()) {
-                            4 -> handleIPv4Packet(packet)
-                            6 -> handleIPv6Packet(packet)
-                            else -> Log.e(TAG, "Unknown IP version")
+                        // A malformed/short frame must not kill the receive
+                        // thread: that silently stops all VPN traffic while
+                        // the service still looks running.
+                        try {
+                            when (IPPacketUtils.getIPVersion(packet).toInt()) {
+                                4 -> handleIPv4Packet(packet)
+                                6 -> handleIPv6Packet(packet)
+                                else -> Log.e(TAG, "Unknown IP version")
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "TUN packet handling error (${packet.size} bytes)", e)
                         }
                     } else {
                         Thread.sleep(10)
@@ -341,7 +348,6 @@ class TunTapAdapter(
                         }
                         out.write(frameData)
                     }
-                    Log.d(TAG, "Wrote IPv4 frame to TUN (${frameData.size} bytes, src=$sourceIp)")
                 } catch (e: Exception) {
                     Log.e(TAG, "IPv4 write error: ${e.message}", e)
                 }

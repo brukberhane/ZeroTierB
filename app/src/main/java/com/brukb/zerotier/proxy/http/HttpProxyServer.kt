@@ -106,6 +106,16 @@ class HttpProxyServer(
     }
 }
 
+/**
+ * True when the request body is chunked (`Transfer-Encoding: chunked`). The
+ * plain-HTTP relay only forwards self-describing Content-Length bodies; chunked
+ * requests get a 411 so conforming clients re-send with a length.
+ */
+internal fun isChunkedRequest(headers: List<String>): Boolean = headers.any {
+    it.startsWith("Transfer-Encoding:", ignoreCase = true) &&
+        it.substringAfter(':').contains("chunked", ignoreCase = true)
+}
+
 class HttpProxySession(
     private val client: Socket,
     private val routeResolver: RouteResolver,
@@ -206,6 +216,15 @@ class HttpProxySession(
         val host = url.host
         val port = if (url.port > 0) url.port else 80
         val path = url.path.ifEmpty { "/" } + (url.query?.let { "?$it" } ?: "")
+        val chunkedRequest = isChunkedRequest(headers)
+        if (chunkedRequest) {
+            // Only self-describing Content-Length bodies are relayed. 411
+            // tells conforming clients (curl, OkHttp) to re-send with a
+            // length instead of hanging on a body we never forward.
+            ProxyDebugLog.w("reply 411 host=$host port=$port chunked request body unsupported")
+            writeResponse(client.getOutputStream(), 411, "Length Required")
+            return false
+        }
         val resolved = resolveTarget(host, port)
         logRoute(host, port, resolved.decision)
         ProxyDebugLog.i(
