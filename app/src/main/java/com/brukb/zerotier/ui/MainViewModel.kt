@@ -12,11 +12,17 @@ import com.brukb.zerotier.connection.NetworkRuntimeStatus
 import com.brukb.zerotier.connection.NodeLifecycleStatus
 import com.brukb.zerotier.connection.resolveNetworkRuntime
 import com.brukb.zerotier.connection.resolveNodeLifecycle
+import com.brukb.zerotier.R
 import com.brukb.zerotier.data.AppPreferences
+import com.brukb.zerotier.data.RootsRepository
+import com.brukb.zerotier.data.WorldBlobParseResult
+import com.brukb.zerotier.data.WorldBlobParser
 import com.brukb.zerotier.data.model.GlobalMode
 import com.brukb.zerotier.data.model.LinkKind
 import com.brukb.zerotier.data.model.LinkMode
 import com.brukb.zerotier.data.model.LinkProfile
+import com.brukb.zerotier.data.model.Moon
+import com.brukb.zerotier.data.model.PlanetSource
 import com.brukb.zerotier.data.model.UplinkDnsPreference
 import com.brukb.zerotier.data.model.ZerotierBNetwork
 import com.brukb.zerotier.proxy.ProxyModeService
@@ -42,6 +48,24 @@ private data class DnsUiBundle(
     val uplinkPref: UplinkDnsPreference,
 )
 
+data class RootsUiState(
+    val moons: List<Moon> = emptyList(),
+    val airgap: Boolean = false,
+    val airgapWithoutMoons: Boolean = false,
+    val planetSource: PlanetSource = PlanetSource.EARTH,
+    val customPlanetPresent: Boolean = false,
+)
+
+sealed class PendingRootsImport {
+    abstract val worldId: String
+
+    data class MoonBinary(override val worldId: String, val bytes: ByteArray) : PendingRootsImport()
+
+    data class MoonJson(override val worldId: String, val seed: String?) : PendingRootsImport()
+
+    data class Planet(override val worldId: String, val bytes: ByteArray) : PendingRootsImport()
+}
+
 data class MainUiState(
     val globalMode: GlobalMode = GlobalMode.OFF,
     val plan: RuntimePlan? = null,
@@ -64,6 +88,7 @@ data class MainUiState(
     val skipUplinkDnsProbe: Boolean = false,
     val uplinkDnsHeal: Boolean = true,
     val uplinkDnsPreference: UplinkDnsPreference = UplinkDnsPreference.WIFI_FIRST,
+    val roots: RootsUiState = RootsUiState(),
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -96,6 +121,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.preferences.reinitNodeOnDozeResume,
     ) { pause, reinit -> pause to reinit }
 
+    private val rootsSettings = combine(
+        app.rootsRepository.observeMoons(),
+        app.preferences.airgap,
+        app.preferences.airgapWithoutMoons,
+        app.preferences.planetSource,
+        app.rootsRepository.observeCustomPlanetEpoch(),
+    ) { moons, airgap, latch, planet, _ ->
+        RootsUiState(
+            moons = moons,
+            airgap = airgap,
+            airgapWithoutMoons = latch,
+            planetSource = planet,
+            customPlanetPresent = app.rootsRepository.customPlanetPresent(),
+        )
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         app.preferences.globalMode,
         app.orchestrator.state,
@@ -108,6 +149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.preferences.privilegedWatchdogEnabled,
         dozeSettings,
         dnsSettings,
+        rootsSettings,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val mode = values[0] as GlobalMode
@@ -123,6 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val pauseDoze = doze.first as Boolean
         val reinitDoze = doze.second as Boolean
         val dns = values[10] as DnsUiBundle
+        val roots = values[11] as RootsUiState
         MainUiState(
             globalMode = mode,
             plan = orch.plan,
@@ -145,6 +188,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             skipUplinkDnsProbe = dns.skipProbe,
             uplinkDnsHeal = dns.heal,
             uplinkDnsPreference = dns.uplinkPref,
+            roots = roots,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
 
@@ -157,6 +201,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _showLinks = MutableStateFlow(false)
     val showLinks: StateFlow<Boolean> = _showLinks
 
+    private val _showRoots = MutableStateFlow(false)
+    val showRoots: StateFlow<Boolean> = _showRoots
+
+    private val _rootsSnack = MutableStateFlow<String?>(null)
+    val rootsSnack: StateFlow<String?> = _rootsSnack
+
+    private val _pendingImport = MutableStateFlow<PendingRootsImport?>(null)
+    val pendingImport: StateFlow<PendingRootsImport?> = _pendingImport
+
     private val _showBatteryOptDialog = MutableStateFlow(false)
     val showBatteryOptDialog: StateFlow<Boolean> = _showBatteryOptDialog
 
@@ -165,6 +218,143 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setShowLinks(show: Boolean) {
         _showLinks.value = show
+    }
+
+    fun setShowRoots(show: Boolean) {
+        _showRoots.value = show
+    }
+
+    fun clearRootsSnack() {
+        _rootsSnack.value = null
+    }
+
+    fun addMoonById(worldId: String, seed: String?) {
+        viewModelScope.launch {
+            val seedOrNull = seed?.takeIf { it.isNotBlank() }
+            snackAddMoon(app.rootsRepository.addMoon(worldId, seedOrNull))
+        }
+    }
+
+    fun removeMoon(worldId: String) {
+        viewModelScope.launch {
+            val before = uiState.value.roots
+            app.rootsRepository.removeMoon(worldId)
+            if (before.airgap && !before.airgapWithoutMoons && before.moons.size == 1) {
+                app.preferences.setAirgap(false)
+                _rootsSnack.value = app.getString(R.string.roots_snack_airgap_ended)
+            }
+        }
+    }
+
+    fun importWorldOpenFailed() {
+        _rootsSnack.value = app.getString(R.string.roots_snack_import_failed)
+    }
+
+    fun importWorldTooLarge() {
+        _rootsSnack.value = app.getString(R.string.roots_snack_too_large)
+    }
+
+    fun importWorldBytes(bytes: ByteArray) {
+        if (bytes.size > MAX_WORLD_IMPORT_BYTES) {
+            importWorldTooLarge()
+            return
+        }
+        when (val parsed = WorldBlobParser.parse(bytes)) {
+            is WorldBlobParseResult.Error -> {
+                _rootsSnack.value = app.getString(R.string.roots_snack_unrecognized)
+            }
+            is WorldBlobParseResult.Planet -> {
+                _pendingImport.value = PendingRootsImport.Planet(parsed.worldId, bytes)
+            }
+            is WorldBlobParseResult.Moon -> {
+                _pendingImport.value = if (looksLikeJson(bytes)) {
+                    PendingRootsImport.MoonJson(parsed.worldId, parsed.seed)
+                } else {
+                    PendingRootsImport.MoonBinary(parsed.worldId, bytes)
+                }
+            }
+        }
+    }
+
+    fun confirmPendingImport() {
+        val pending = _pendingImport.value ?: return
+        _pendingImport.value = null
+        viewModelScope.launch {
+            when (pending) {
+                is PendingRootsImport.MoonBinary -> {
+                    snackAddMoon(
+                        app.rootsRepository.addMoon(
+                            pending.worldId,
+                            seed = null,
+                            moonBytes = pending.bytes,
+                        ),
+                    )
+                }
+                is PendingRootsImport.MoonJson -> {
+                    snackAddMoon(
+                        app.rootsRepository.addMoon(
+                            pending.worldId,
+                            seed = pending.seed,
+                            moonBytes = null,
+                        ),
+                    )
+                }
+                is PendingRootsImport.Planet -> {
+                    app.rootsRepository.saveCustomPlanet(pending.bytes)
+                }
+            }
+        }
+    }
+
+    fun cancelPendingImport() {
+        _pendingImport.value = null
+    }
+
+    fun setAirgap(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setAirgap(enabled)
+        }
+    }
+
+    fun setAirgapWithoutMoons(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setAirgapWithoutMoons(enabled)
+        }
+    }
+
+    fun setPlanetSource(source: PlanetSource) {
+        viewModelScope.launch {
+            app.preferences.setPlanetSource(source)
+        }
+    }
+
+    fun deleteCustomPlanet() {
+        viewModelScope.launch {
+            if (uiState.value.roots.planetSource == PlanetSource.CUSTOM) {
+                app.preferences.setPlanetSource(PlanetSource.EARTH)
+            }
+            app.rootsRepository.deleteCustomPlanet()
+        }
+    }
+
+    private fun snackAddMoon(result: RootsRepository.AddMoonResult) {
+        _rootsSnack.value = when (result) {
+            RootsRepository.AddMoonResult.Ok -> null
+            RootsRepository.AddMoonResult.Invalid -> app.getString(R.string.roots_snack_invalid)
+            RootsRepository.AddMoonResult.Duplicate -> app.getString(R.string.roots_snack_duplicate)
+            RootsRepository.AddMoonResult.AtCap -> app.getString(R.string.roots_snack_cap)
+        }
+    }
+
+    private fun looksLikeJson(bytes: ByteArray): Boolean {
+        val text = bytes.toString(Charsets.UTF_8).let { raw ->
+            if (raw.startsWith('\uFEFF')) raw.drop(1) else raw
+        }.trimStart()
+        return text.startsWith("{")
+    }
+
+    companion object {
+        const val MAX_WORLD_IMPORT_BYTES = 256 * 1024
     }
 
     fun setGlobalMode(mode: GlobalMode) {

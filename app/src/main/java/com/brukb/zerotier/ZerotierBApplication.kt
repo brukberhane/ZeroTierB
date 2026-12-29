@@ -7,6 +7,10 @@ import com.brukb.zerotier.data.AppDatabase
 import com.brukb.zerotier.data.AppPreferences
 import com.brukb.zerotier.data.LinkProfileRepository
 import com.brukb.zerotier.data.NetworkRepository
+import com.brukb.zerotier.data.LivePlanetResolver
+import com.brukb.zerotier.data.LivePlanetSource
+import com.brukb.zerotier.data.RootsFileStore
+import com.brukb.zerotier.data.RootsRepository
 import com.brukb.zerotier.data.model.GlobalMode
 import com.brukb.zerotier.proxy.SystemProxyManager
 import com.brukb.zerotier.system.LinkObserver
@@ -17,6 +21,8 @@ import rikka.shizuku.Shizuku
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
@@ -32,6 +38,9 @@ class ZerotierBApplication : Application() {
         private set
 
     lateinit var preferences: AppPreferences
+        private set
+
+    lateinit var rootsRepository: RootsRepository
         private set
 
     lateinit var orchestrator: ConnectionOrchestrator
@@ -51,12 +60,17 @@ class ZerotierBApplication : Application() {
         database = AppDatabase.getInstance(this)
         networkRepository = NetworkRepository(database.networkDao())
         linkProfileRepository = LinkProfileRepository(database.linkProfileDao())
+        rootsRepository = RootsRepository(
+            database.moonDao(),
+            RootsFileStore(File(filesDir, "zt-worlds")),
+        )
         preferences = AppPreferences(this)
         orchestrator = ConnectionOrchestrator(
             context = this,
             preferences = preferences,
             networkRepository = networkRepository,
             linkProfileRepository = linkProfileRepository,
+            rootsRepository = rootsRepository,
             scope = appScope,
         )
         linkObserver = LinkObserver(
@@ -69,6 +83,38 @@ class ZerotierBApplication : Application() {
         registerShizukuListeners()
         appScope.launch {
             preferences.verboseFileLog.collect { AppLog.verbose = it }
+        }
+        appScope.launch {
+            combine(
+                preferences.airgap,
+                preferences.airgapWithoutMoons,
+                preferences.planetSource,
+                rootsRepository.observeMoons(),
+                rootsRepository.observeCustomPlanetEpoch(),
+            ) { airgap, latch, planetSource, moons, customEpoch ->
+                val customPresent = rootsRepository.customPlanetPresent()
+                val decision = LivePlanetResolver.resolve(
+                    airgap = airgap,
+                    airgapWithoutMoons = latch,
+                    planetSource = planetSource,
+                    moonCount = moons.size,
+                    customPlanetPresent = customPresent,
+                )
+                RootsRefreshKey(
+                    source = decision.source,
+                    airgapForcedOff = decision.airgapForcedOff,
+                    moonCount = moons.size,
+                    customPresent = customPresent,
+                    customEpoch = customEpoch,
+                )
+            }
+                .distinctUntilChanged()
+                .collect { key ->
+                    if (key.airgapForcedOff) {
+                        preferences.setAirgap(false)
+                    }
+                    orchestrator.refresh()
+                }
         }
         appScope.launch {
             networkRepository.migrateStoredNetworkIds()
@@ -154,3 +200,11 @@ class ZerotierBApplication : Application() {
         private const val TAG = "ZerotierBApplication"
     }
 }
+
+private data class RootsRefreshKey(
+    val source: LivePlanetSource,
+    val airgapForcedOff: Boolean,
+    val moonCount: Int,
+    val customPresent: Boolean,
+    val customEpoch: Int,
+)

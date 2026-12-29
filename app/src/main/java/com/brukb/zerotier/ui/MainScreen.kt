@@ -65,6 +65,7 @@ import com.brukb.zerotier.R
 import com.brukb.zerotier.connection.JoinStatus
 import com.brukb.zerotier.connection.NodeLifecycleStatus
 import com.brukb.zerotier.connection.Runtime
+import com.brukb.zerotier.data.LivePlanetResolver
 import com.brukb.zerotier.data.model.GlobalMode
 import com.brukb.zerotier.data.model.UplinkDnsPreference
 import com.brukb.zerotier.data.model.ZerotierBNetwork
@@ -81,6 +82,7 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
     val showAdd by viewModel.showAddNetwork.collectAsState()
     val selected by viewModel.selectedNetwork.collectAsState()
     val showLinks by viewModel.showLinks.collectAsState()
+    val showRoots by viewModel.showRoots.collectAsState()
     val showBatteryOpt by viewModel.showBatteryOptDialog.collectAsState()
     val grantError by viewModel.grantError.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
@@ -96,6 +98,24 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         activity?.refreshAfterPermission()
+    }
+
+    val openWorldDoc = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        viewModel.setShowRoots(true)
+        val stream = context.contentResolver.openInputStream(uri)
+        if (stream == null) {
+            viewModel.importWorldOpenFailed()
+            return@rememberLauncherForActivityResult
+        }
+        stream.use { input ->
+            when (val read = readCappedBytes(input, MainViewModel.MAX_WORLD_IMPORT_BYTES)) {
+                CappedRead.TooLarge -> viewModel.importWorldTooLarge()
+                is CappedRead.Ok -> viewModel.importWorldBytes(read.bytes)
+            }
+        }
     }
 
     LaunchedEffect(uiState.globalMode, showLinks) {
@@ -142,6 +162,13 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
             ) {
                 val lifecycle = viewModel.nodeLifecycle()
                 val runtime = uiState.plan?.runtime
+                val liveSource = LivePlanetResolver.resolve(
+                    airgap = uiState.roots.airgap,
+                    airgapWithoutMoons = uiState.roots.airgapWithoutMoons,
+                    planetSource = uiState.roots.planetSource,
+                    moonCount = uiState.roots.moons.size,
+                    customPlanetPresent = uiState.roots.customPlanetPresent,
+                ).source
                 RuntimeHeroCard(
                     globalMode = uiState.globalMode,
                     onMode = { mode ->
@@ -163,6 +190,11 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
                     isApplying = uiState.isApplying,
                     overlapWarning = viewModel.overlapWarning(uiState.vpn),
                     error = uiState.orchestratorError,
+                    waitingLine = if (heroRootsWaitingVisible(lifecycle, liveSource)) {
+                        stringResource(R.string.roots_waiting_lan)
+                    } else {
+                        null
+                    },
                     onNodeCopied = { showCopied() },
                 )
 
@@ -271,6 +303,14 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
             )
         }
 
+        if (showRoots) {
+            RootsScreen(
+                viewModel = viewModel,
+                onDismiss = { viewModel.setShowRoots(false) },
+                onImportFile = { openWorldDoc.launch(arrayOf("*/*")) },
+            )
+        }
+
         if (showSettings) {
             SettingsBottomSheet(
                 startOnBoot = uiState.startOnBoot,
@@ -302,6 +342,10 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
                 onExportLogs = { activity?.exportAppLogs() },
                 onRequestBatteryExemption = { activity?.openBatteryOptimizationSettings() },
                 onOpenBatterySettings = { activity?.openBatteryOptimizationSettingsPage() },
+                onOpenRoots = {
+                    showSettings = false
+                    viewModel.setShowRoots(true)
+                },
                 onOpenLinks = {
                     showSettings = false
                     requestLinkPermissions(permissionLauncher)
@@ -359,6 +403,7 @@ private fun RuntimeHeroCard(
     isApplying: Boolean,
     overlapWarning: String?,
     error: String?,
+    waitingLine: String?,
     onNodeCopied: () -> Unit,
 ) {
     val modes = GlobalMode.entries
@@ -409,6 +454,9 @@ private fun RuntimeHeroCard(
                     disabledLabelColor = lifecycleLabelColor,
                 ),
             )
+            waitingLine?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall)
+            }
             Text(linkLine, style = MaterialTheme.typography.bodyMedium)
             if (nodeId.isNotBlank()) {
                 CopyableMonoText(
