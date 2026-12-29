@@ -40,9 +40,13 @@ public class NDPTable {
                         }
                     }
                     Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    Log.d(NDPTable.TAG, "NDP timeout thread interrupted");
+                    break;
                 } catch (Exception e) {
+                    // Keep expiring: a transient error must not silently end
+                    // the timeout thread (matches ARPTable behavior).
                     Log.d(NDPTable.TAG, e.toString());
-                    return;
                 }
             }
         }

@@ -125,6 +125,10 @@ class TunTapAdapter(
 
     fun interrupt() {
         stopReceiveThread()
+        // Each table owns a 1 s expiry thread; without stop() every VPN
+        // start/stop cycle leaks two threads for the life of the process.
+        arpTable.stop()
+        ndpTable.stop()
         synchronized(tunWriteLock) {
             try {
                 inStream?.close()
@@ -307,32 +311,38 @@ class TunTapAdapter(
     ) {
         when (etherType.toInt()) {
             ARP_PACKET -> {
-                val arpReply = arpTable.processARPPacket(frameData) ?: return
-                if (arpReply.destMac == 0L || arpReply.destAddress == null) return
-                val networkConfig = host.getVirtualNetworkConfig(networkId) ?: return
-                var localV4: InetAddress? = null
-                for (address in networkConfig.assignedAddresses) {
-                    if (address.address is Inet4Address) {
-                        localV4 = address.address
-                        break
+                // Guard like the IPv4/IPv6 branches: a malformed frame must
+                // not throw inside this JNI-called path.
+                try {
+                    val arpReply = arpTable.processARPPacket(frameData) ?: return
+                    if (arpReply.destMac == 0L || arpReply.destAddress == null) return
+                    val networkConfig = host.getVirtualNetworkConfig(networkId) ?: return
+                    var localV4: InetAddress? = null
+                    for (address in networkConfig.assignedAddresses) {
+                        if (address.address is Inet4Address) {
+                            localV4 = address.address
+                            break
+                        }
                     }
-                }
-                if (localV4 != null) {
-                    val reply = arpTable.getReplyPacket(
-                        networkConfig.mac,
-                        localV4,
-                        arpReply.destMac,
-                        arpReply.destAddress,
-                    )
-                    scheduler.enqueueOutboundFrame(
-                        networkId = networkId,
-                        sourceMac = networkConfig.mac,
-                        destMac = srcMac,
-                        etherType = ARP_PACKET,
-                        vlanId = 0,
-                        frameData = reply,
-                        priority = PacketPriority.CONTROL,
-                    )
+                    if (localV4 != null) {
+                        val reply = arpTable.getReplyPacket(
+                            networkConfig.mac,
+                            localV4,
+                            arpReply.destMac,
+                            arpReply.destAddress,
+                        )
+                        scheduler.enqueueOutboundFrame(
+                            networkId = networkId,
+                            sourceMac = networkConfig.mac,
+                            destMac = srcMac,
+                            etherType = ARP_PACKET,
+                            vlanId = 0,
+                            frameData = reply,
+                            priority = PacketPriority.CONTROL,
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "ARP frame error (${frameData.size} bytes)", e)
                 }
             }
             IPV4_PACKET -> {

@@ -362,7 +362,9 @@ class ZeroTierNodeManager(
         scope.launch {
             runCatching {
                 val paths = ZtNetworkQuery.queryPathCount(peerId)
-                AppLog.i(TAG, "peer ${formatNodeId(peerId)} paths=$paths")
+                if (paths >= 0) {
+                    AppLog.i(TAG, "peer ${formatNodeId(peerId)} paths=$paths")
+                }
             }.onFailure { AppLog.w(TAG, "path count failed for ${formatNodeId(peerId)}", it) }
         }
     }
