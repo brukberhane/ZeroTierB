@@ -98,8 +98,12 @@ class PacketScheduler(
             -> classifier.classifyOutboundIp(frameData, etherType)
             else -> PacketPriority.BULK
         }
-        val queue = outboundQueues[networkId] ?: NetworkPacketQueue().also {
-            outboundQueues[networkId] = it
+        // containsKey + atomic computeIfAbsent: a plain get-then-put races
+        // two enqueueing threads (TUN receive + ZT callback) into orphaning
+        // one queue — its packet would never be drained.
+        val existed = outboundQueues.containsKey(networkId)
+        val queue = outboundQueues.computeIfAbsent(networkId) { NetworkPacketQueue() }
+        if (!existed) {
             sortedNetworkIds = outboundQueues.keys.sorted()
         }
         queue.enqueue(
@@ -173,7 +177,14 @@ class PacketScheduler(
     /** @return number of packets processed this round */
     private fun processRound(): Int {
         var processed = 0
-        val networkIds = sortedNetworkIds
+        // Self-heal: a stale cache write (thread interleaving in the refresh
+        // paths) must not hide a network from the round-robin. Catches both
+        // size drift and equal-size id swaps; O(n) on a handful of networks.
+        var networkIds = sortedNetworkIds
+        if (networkIds.size != outboundQueues.size || !outboundQueues.keys.containsAll(networkIds)) {
+            networkIds = outboundQueues.keys.sorted()
+            sortedNetworkIds = networkIds
+        }
         if (networkIds.isNotEmpty()) {
             if (roundRobinIndex >= networkIds.size) roundRobinIndex = 0
             val networkId = networkIds[roundRobinIndex]

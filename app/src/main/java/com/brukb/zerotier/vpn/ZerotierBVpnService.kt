@@ -145,6 +145,11 @@ class ZerotierBVpnService :
                     stopSelf(startId)
                     return START_NOT_STICKY
                 }
+                // We hold the monitor, so any prior shutdown's cleanup has
+                // finished. A fresh start must re-arm shutdown(): the flag
+                // never resetting left a stop→quick-restart→stop sequence
+                // with a zombie VPN (second stop was a no-op).
+                shutdownStarted.set(false)
                 try {
                     val socket = DatagramSocket(null).apply {
                         reuseAddress = true
