@@ -117,6 +117,14 @@ class ConnectionOrchestrator(
     private suspend fun applyLocked(plan: RuntimePlan) {
         val fp = currentRootsFingerprint()
         if (plan == lastApplied && runtimeMatches(plan) && fp == lastRootsFp) {
+            // TODO(T23 follow-up, 2026-12-29): this no-op path also skips health
+            // recovery. Observed in the field: VPN node EVENT_OFFLINE for hours
+            // while every refresh logged "plan unchanged" (root cause was a stale
+            // setUnderlyingNetworks snapshot, fixed in T23 — but any wedged VPN
+            // state still needs a manual toggle). Candidate watchdog: if
+            // plan.runtime == VPN && node offline > N minutes && underlying
+            // network valid → force re-apply. Must respect abort predicates and
+            // the exclusive-stack swap rules (see AGENTS.md lessons).
             AppLog.i(TAG, "plan unchanged: ${plan.reason}")
             return
         }

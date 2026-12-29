@@ -7,8 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -97,6 +95,7 @@ class ZerotierBVpnService :
     private var allowedVpnNetworkId: String? = null
     @Volatile
     private var lastStageSource: LivePlanetSource = LivePlanetSource.EARTH
+    private val udpSendFailures = SendFailureLogLimiter(60_000)
     private lateinit var rootsApplier: RootsApplier
 
     override fun onCreate() {
@@ -262,7 +261,13 @@ class ZerotierBVpnService :
             socket.send(java.net.DatagramPacket(packetData, packetData.size, remoteAddr))
             0
         } catch (e: Exception) {
-            AppLog.e(TAG, "UDP send failed to $remoteAddr: ${e.message}")
+            udpSendFailures.record()?.let {
+                AppLog.e(
+                    TAG,
+                    "UDP send failed to $remoteAddr: ${e.message} " +
+                        "[failures: ${it.total} total, ${it.suppressed} suppressed since last]",
+                )
+            }
             -1
         }
     }
@@ -702,20 +707,11 @@ class ZerotierBVpnService :
             updateState { copy(statusMessage = "VPN establish failed — grant VPN consent") }
             return@withLock
         }
-        try {
-            val cm = getSystemService(ConnectivityManager::class.java)
-            val underlying = cm?.allNetworks?.filter { network ->
-                val caps = cm.getNetworkCapabilities(network) ?: return@filter false
-                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            }?.toTypedArray()
-            if (!underlying.isNullOrEmpty()) {
-                setUnderlyingNetworks(underlying)
-                lastUnderlyingNetworkHandle = underlying.first().networkHandle
-            }
-        } catch (e: Exception) {
-            AppLog.w(TAG, "setUnderlyingNetworks failed: ${e.message}")
-        }
+        // Track underlying networks dynamically. A snapshot goes stale when Wi-Fi
+        // re-associates (new netId, e.g. after idle/sleep) and the VPN stays
+        // pinned to a dead network — apps then see "no internet" until the VPN
+        // is toggled. null = system tracks the current default networks.
+        setUnderlyingNetworks(null)
         val newIn = FileInputStream(newSocket.fileDescriptor)
         val newOut = FileOutputStream(newSocket.fileDescriptor)
 
@@ -888,10 +884,6 @@ class ZerotierBVpnService :
 
         private val _state = MutableStateFlow(VpnServiceState())
         val state: StateFlow<VpnServiceState> = _state.asStateFlow()
-
-        @Volatile
-        var lastUnderlyingNetworkHandle: Long? = null
-            private set
 
         private val startCounter = AtomicLong()
         private val inFlightStarts = AtomicInteger(0)
